@@ -67,6 +67,25 @@ def test_without_pre_contents_real_findings_still_fail():
     assert not chk._run_cppcheck(_ws("post"), ["a.c"], {})["passed"]
 
 
+def test_file_listed_twice_keeps_patched_content():
+    # applied_files lists a file once per block; before the 2026-11-30 fix a file listed twice was left at its
+    # pre-patch content whenever cppcheck reported anything on it.
+    info = F("a.c", "toomanyconfigs", "Too many #ifdef configurations")
+    chk = _checker({"pre": [info], "post": [info]})
+    ws = _ws("post")
+    assert chk._run_cppcheck(ws, ["a.c", "a.c"], {"a.c": "pre"})["passed"]
+    assert open(os.path.join(ws, "a.c")).read() == "post"
+
+
+def test_check_deduplicates_applied_files():
+    seen = []
+    chk = StaticChecker()
+    chk._cppcheck_findings = lambda ws, files: (seen.append(list(files)), [])[1]
+    chk._run_cmake_only = lambda ws, app, board: {"passed": True, "log": ""}
+    assert chk.check(_ws("post"), ".", "qemu_x86", ["a.c", "a.c", "b.h"], {"a.c": "pre"})["passed"]
+    assert seen == [["a.c"]]
+
+
 def test_timeout_passes():
     chk = StaticChecker()
     chk._cppcheck_findings = lambda ws, files: None
