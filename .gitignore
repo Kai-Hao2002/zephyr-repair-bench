@@ -1,0 +1,10 @@
+.env
+venv/
+venv_oh/
+__pycache__/
+*.pyc
+build/
+eval_runs/
+logs/
+zrb_workspaces/
+.DS_Store

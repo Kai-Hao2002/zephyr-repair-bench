@@ -1,0 +1,4 @@
+# 2026-11-15：base 可用 --build-arg SANDBOX_IMAGE 指定，預設不變 / base selectable, default unchanged
+ARG SANDBOX_IMAGE=zephyr-sandbox:latest
+FROM ${SANDBOX_IMAGE}
+USER root
