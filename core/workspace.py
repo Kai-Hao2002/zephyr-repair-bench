@@ -50,42 +50,34 @@ def escape_operator(operator: str) -> str:
     return _ESCAPE_OPERATOR_RE.sub(r"\\\1", operator)
 
 
-_REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _INJECTION_ASSETS_MARKER = os.path.join("dataset", "scripts", "injection_assets")
 
 
 def resolve_extra_file_host_path(host_path: str) -> str:
-    """資料集裡 extra_files 的 host 路徑是當初在舊 OneDrive 位置
-    (~/Library/CloudStorage/OneDrive-TUM/zephyr-llm-repair/...) 建構資料集
-    時寫死的絕對路徑；repo 已搬到本地路徑 (見 memory 的搬遷記錄)，這些
-    絕對路徑本身沒有一併更新，該舊路徑早已不存在。若照原樣直接
-    bind-mount，Docker 對不存在的 host 來源會自動建立一個空目錄去掛載，
-    容器內收到的就是空目錄而非檔案，cp 会因此失敗 (症狀：
-    "cp: -r not specified; omitting directory")。這裡在真正使用前，把任何
-    不存在的路徑改成以目前 repo 根目錄重新定位 (兩者的
-    dataset/scripts/injection_assets/ 之後的相對路徑是一致的，資產檔案本身
-    有跟著 git 搬過來)。
-    Dataset extra_files host paths were hardcoded absolute paths pointing at
-    the dataset's original OneDrive-synced location; the repo has since
-    moved to a local path (see memory's relocation note) without those
-    absolute paths being updated, and the old location no longer exists.
-    Bind-mounting a nonexistent host source makes Docker silently create an
-    empty directory there to mount instead, so the container gets an empty
-    directory rather than the asset file, and cp fails (symptom: "cp: -r
-    not specified; omitting directory"). Re-root any path that doesn't exist
-    on disk under the current repo root instead — the portion after
-    dataset/scripts/injection_assets/ is identical either way, since the
-    asset files themselves moved with the git history.
+    """把 extra_files 的 host 路徑解析成一個存在的檔案的絕對路徑，給 docker -v 掛載用。
+    依序嘗試：
+    1. 相對路徑 (repo 內的資料集就是這樣存的，例如 dataset/scripts/injection_assets/...)：以 repo 根目錄解析，
+       不看目前的工作目錄。一定要回傳絕對路徑：docker -v 會把相對路徑當成 volume 名稱而拒絕執行。
+    2. 存在的絕對路徑：原樣回傳。
+    3. 不存在的絕對路徑 (在別的位置建構資料集時寫死的路徑)：取 dataset/scripts/injection_assets 之後的部分，
+       改用目前的 repo 根目錄重新定位。
+    用 isfile() 而不是 exists()：docker 掛載不存在的來源時會在那裡自動建立空目錄，exists() 會把它誤認為檔案。
 
-    使用 isfile() 而非 exists()：先前對舊路徑的失敗嘗試，Docker 已經在
-    該路徑自動生出空目錄 (bind-mount 不存在來源的副作用)——exists() 對
-    目錄也會回傳 True，會誤判空目錄為「檔案存在」，必須用 isfile() 排除。
-    isfile() rather than exists(): earlier failed attempts against the old
-    path already left Docker-created empty directories there (a side effect
-    of bind-mounting a nonexistent source) — exists() returns True for a
-    directory too and would misidentify that empty directory as "the file
-    is there", so isfile() is required to rule that out."""
-    if os.path.isfile(host_path):
+    Resolves an extra_files host path to the absolute path of an existing file, for docker -v. In order:
+    1. A relative path (how the in-repo dataset stores them, e.g. dataset/scripts/injection_assets/...) is resolved
+       against the repo root, not the current working directory. The result must be absolute: docker -v takes a
+       relative path for a volume name and refuses to run.
+    2. An existing absolute path is returned as is.
+    3. A missing absolute path (hardcoded where the dataset was originally built) is re-rooted under the current
+       repo root from dataset/scripts/injection_assets onwards.
+    isfile() rather than exists(): docker creates an empty directory when asked to mount a missing source, and
+    exists() would take that directory for the file."""
+    if not os.path.isabs(host_path):
+        candidate = os.path.join(_REPO_ROOT, host_path)
+        if os.path.isfile(candidate):
+            return candidate
+    elif os.path.isfile(host_path):
         return host_path
     marker_idx = host_path.find(_INJECTION_ASSETS_MARKER)
     if marker_idx != -1:
@@ -93,7 +85,7 @@ def resolve_extra_file_host_path(host_path: str) -> str:
         if os.path.isfile(candidate):
             return candidate
     raise FileNotFoundError(
-        f"extra_files host path not found (checked original and repo-relative): {host_path}"
+        f"extra_files host path not found (checked as given and under the repo root): {host_path}"
     )
 
 

@@ -161,6 +161,8 @@ def replay(case: Dict, res: Dict, originals: Dict[str, str], pipeline: str = "")
 
 
 def main():
+    from core.log_config import configure_logging
+    configure_logging()
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", required=True)
     ap.add_argument("--dataset", required=True)

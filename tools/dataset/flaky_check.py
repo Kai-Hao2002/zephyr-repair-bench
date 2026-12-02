@@ -24,6 +24,8 @@ TIMING_OPS = ("c_api_substitute", "thread_priority_swap")
 
 
 def main():
+    from core.log_config import configure_logging
+    configure_logging()
     ap = argparse.ArgumentParser()
     ap.add_argument("dataset"); ap.add_argument("out")
     ap.add_argument("--ids", nargs="*"); ap.add_argument("--timing", action="store_true")

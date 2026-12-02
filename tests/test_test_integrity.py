@@ -56,6 +56,18 @@ def test_unregistered_or_non_test_injection_is_ignored():
     unregister(ws)
 
 
+def test_missing_target_app_is_an_error():
+    # 不存在的 target_app 會快照 0 個檔案、讓保護悄悄失效，所以 register 必須報錯。
+    # A missing target_app would snapshot nothing and silently disable protection, so register must fail.
+    ws = tempfile.mkdtemp()
+    try:
+        register(ws, "tests/no_such_app", [], ws + ".snap")
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError("register accepted a target_app that does not exist")
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):
