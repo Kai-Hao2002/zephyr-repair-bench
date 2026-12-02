@@ -14,13 +14,15 @@ from typing import Dict, List, Tuple
 
 from langchain_core.prompts import ChatPromptTemplate
 
-from agents.baselines import _PATCH_FORMAT_SYSTEM_PROMPT
+from agents.baselines import PATCH_FORMAT_SYSTEM_PROMPT
 from core.llm_provider import PATCH_LLM_TIMEOUT, get_chat_model, get_model_name
 from core.llm_retry import call_with_retry
 from core.llm_usage import extract_usage
 
 _ROLE = "pro"
 SAMPLE_TEMPERATURE = 0.8
+# 回覆每行開頭的清單符號 ("1."、"2)"、"-"、"*"、"•"、">")。List markers at the start of a reply line.
+_LIST_MARKER_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•>])\s*")
 
 
 def _ask(system: str, human: str, values: Dict[str, str], node: str, temperature: float = 0.0) -> Tuple[str, Dict]:
@@ -34,7 +36,7 @@ def _paths_in(text: str, allowed: List[str], limit: int) -> List[str]:
     """回覆中依序出現、且在候選清單裡的路徑。Paths from the reply that are in the candidate list, in order."""
     allowed_set, out = set(allowed), []
     for line in text.splitlines():
-        cand = re.sub(r"^\s*(?:\d+[.)]|[-*•>])\s*", "", line).strip().strip("`*").strip()
+        cand = _LIST_MARKER_RE.sub("", line).strip().strip("`*").strip()
         cand = cand.split()[0] if cand else ""
         cand = cand.rstrip("/:,")
         if cand in allowed_set and cand not in out:
@@ -79,7 +81,7 @@ def localize_elements(error_log: str, skeletons: str, files: List[str]) -> Tuple
         {"log": error_log, "skeletons": skeletons}, node="agentless_elements")
     locs: Dict[str, List[Tuple[int, int]]] = {}
     for line in text.splitlines():
-        m = _LOC_RE.match(re.sub(r"^\s*(?:\d+[.)]|[-*•>])\s*", "", line.replace("`", "")).strip())
+        m = _LOC_RE.match(_LIST_MARKER_RE.sub("", line.replace("`", "")).strip())
         if m and m.group(1) in files:
             start = int(m.group(2))
             end = int(m.group(3) or start)
@@ -96,5 +98,5 @@ def generate_candidate(error_log: str, code_context: str, index: int) -> Tuple[s
     human = ("[Relevant code segments (file path and starting line number are given in each header; do not "
              "include line numbers in SEARCH blocks)]\n{code}\n\n[Failure log]\n{log}\n\n"
              "Please start generating the patch blocks:")
-    return _ask(_PATCH_FORMAT_SYSTEM_PROMPT, human, {"code": code_context, "log": error_log},
+    return _ask(PATCH_FORMAT_SYSTEM_PROMPT, human, {"code": code_context, "log": error_log},
                 node=f"agentless_repair_{index}", temperature=0.0 if index == 1 else SAMPLE_TEMPERATURE)

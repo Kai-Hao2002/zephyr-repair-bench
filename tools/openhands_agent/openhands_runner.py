@@ -85,13 +85,16 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--allow-host", action="append", default=[],
                     help="host:port the agent-server may reach through the allowlist proxy (the LLM API)")
-    # 2026-11-08 跨模型：--temperature none = 不送 (Claude)；--base-url = OpenAI 相容代理 (Qwen)。
-    # 2026-11-08 cross-model: --temperature none sends no temperature (Claude); --base-url for the Qwen proxy.
+    # --temperature none = 不送 temperature，給不接受這個參數的模型用 (core/openhands_pipeline 目前不傳，用預設 0.0)；
+    # --base-url = OpenAI 相容代理 (Qwen)。
+    # --temperature none sends no temperature, for models that reject it (core/openhands_pipeline does not pass it,
+    # so the default 0.0 applies); --base-url for the OpenAI-compatible proxy (Qwen).
     ap.add_argument("--temperature", default="0.0")
     ap.add_argument("--base-url", default=None)
     args = ap.parse_args()
 
-    task = open(args.task_file, encoding="utf-8").read()
+    with open(args.task_file, encoding="utf-8") as f:
+        task = f.read()
     events: List[Dict[str, Any]] = []
     out: Dict[str, Any] = {"model": args.model, "image": args.image, "max_steps": args.max_steps,
                            "timeout_min": args.timeout_min, "status": None, "error": None}

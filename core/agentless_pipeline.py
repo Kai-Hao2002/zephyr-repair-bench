@@ -25,8 +25,8 @@ from typing import Any, Dict, List, Tuple
 
 from agents.agentless import generate_candidate, localize_directories, localize_elements, localize_files
 from core.protected_files import pop_restored
-from core.trajectory import build_trajectory
-from core.workflow import evaluate_repair_attempt
+from core.trajectory import build_trajectory, iteration_log_entry
+from core.workflow import _rollback_patch, evaluate_repair_attempt
 from tools.runtime.patch_applier import PatchApplier
 
 N_CANDIDATES = int(os.environ.get("ZEPHYR_AGENTLESS_N", "4"))
@@ -90,7 +90,8 @@ _DTS_RE = re.compile(r"\{\s*$|^\s*#include|^\s*/(?:delete-node|include)/")
 
 def skeleton(ws: str, path: str, max_lines: int = 150) -> str:
     try:
-        lines = open(os.path.join(ws, path), encoding="utf-8", errors="ignore").read().splitlines()
+        with open(os.path.join(ws, path), encoding="utf-8", errors="ignore") as f:
+            lines = f.read().splitlines()
     except OSError:
         return ""
     name = os.path.basename(path)
@@ -112,7 +113,8 @@ def code_context(ws: str, files: List[str], locs: Dict[str, List[Tuple[int, int]
     parts, total = [], 0
     for path in files:
         try:
-            lines = open(os.path.join(ws, path), encoding="utf-8", errors="ignore").read().splitlines()
+            with open(os.path.join(ws, path), encoding="utf-8", errors="ignore") as f:
+                lines = f.read().splitlines()
         except OSError:
             continue
         spans = sorted((max(1, a - _WINDOW), min(len(lines), b + _WINDOW)) for a, b in locs.get(path, []))
@@ -152,7 +154,7 @@ def run_agentless(state: Dict[str, Any]) -> Dict[str, Any]:
     locs, u = localize_elements(log, skel, files)
     usage.append(u)
     context = code_context(ws, files, locs)
-    print(f"\n🧪 [Agentless] dirs={dirs} files={files} locations={ {k: v for k, v in locs.items()} }")
+    print(f"\n🧪 [Agentless] dirs={dirs} files={files} locations={locs}")
 
     iteration_log, seen, duplicates = [], set(), 0
     final_status, error_type = "failed_max_retries", "unknown"
@@ -161,9 +163,8 @@ def run_agentless(state: Dict[str, Any]) -> Dict[str, Any]:
         entry_usage = (usage if idx == 1 else []) + [cand_usage]
         if _norm(patch) in seen:
             duplicates += 1
-            iteration_log.append({"iteration": idx, "compiled": False, "resolved": False, "tool_invocation_error": False,
-                                  "token_usage": entry_usage,
-                                  "trajectory": build_trajectory("apply", "duplicate_skipped", patch=patch)})
+            iteration_log.append(iteration_log_entry(idx, False, False, False, entry_usage,
+                                                     build_trajectory("apply", "duplicate_skipped", patch=patch)))
             continue
         seen.add(_norm(patch))
         applier = PatchApplier(workspace_path=ws)
@@ -171,33 +172,28 @@ def run_agentless(state: Dict[str, Any]) -> Dict[str, Any]:
         originals = result.get("original_contents", {})
         if not result["success"]:
             error_type = "patch_format_error"
-            iteration_log.append({"iteration": idx, "compiled": False, "resolved": False, "tool_invocation_error": True,
-                                  "token_usage": entry_usage,
-                                  "trajectory": build_trajectory("apply", "patch_format_error", patch=patch,
-                                                                 applied_files=result.get("applied_files", []),
-                                                                 apply_error=result["error"])})
+            iteration_log.append(iteration_log_entry(idx, False, False, True, entry_usage, build_trajectory(
+                "apply", "patch_format_error", patch=patch, applied_files=result.get("applied_files", []),
+                apply_error=result["error"])))
         else:
             ev = evaluate_repair_attempt(ws, state["board"], app, state.get("required_pass_test"))
-            iteration_log.append({"iteration": idx, "compiled": ev["compiled"], "resolved": ev["resolved"],
-                                  "tool_invocation_error": False, "token_usage": entry_usage,
-                                  "trajectory": build_trajectory("run" if ev["compiled"] else "build", ev["status"],
-                                                                 patch=patch, applied_files=result["applied_files"],
-                                                                 filtered_log=ev["log"],
-                                                                 restored_files=pop_restored(ws))})
+            iteration_log.append(iteration_log_entry(idx, ev["compiled"], ev["resolved"], False, entry_usage,
+                                                     build_trajectory("run" if ev["compiled"] else "build", ev["status"],
+                                                                      patch=patch, applied_files=result["applied_files"],
+                                                                      filtered_log=ev["log"],
+                                                                      restored_files=pop_restored(ws))))
             error_type = ev["status"]
             if ev["resolved"]:
                 final_status = "resolved"
                 break
         # 這個候選沒通過：把它改過的檔案還原，下一個候選從同一個起點開始。
         # This candidate failed: revert the files it changed so the next one starts from the same state.
-        for rel, content in originals.items():
-            with open(os.path.join(ws, rel), "w", encoding="utf-8", newline="\n") as f:
-                f.write(content)
+        _rollback_patch(ws, originals)
     return {
         "final_status": final_status, "error_type": error_type,
         "iterations": sum(1 for e in iteration_log if e["trajectory"]["status"] != "duplicate_skipped"),
         "iteration_log": iteration_log, "first_retrieval_files": None,
         "agentless": {"directories": dirs, "candidate_file_count": len(files_all), "files": files,
-                      "locations": {k: v for k, v in locs.items()}, "context_chars": len(context),
+                      "locations": dict(locs), "context_chars": len(context),
                       "n_candidates": N_CANDIDATES, "duplicates_skipped": duplicates},
     }

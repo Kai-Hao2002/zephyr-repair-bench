@@ -73,6 +73,29 @@ def test_timeout_passes():
     assert chk._run_cppcheck(_ws("post"), ["a.c"], {"a.c": "pre"})["passed"]
 
 
+def test_timed_out_container_is_removed():
+    import subprocess
+    import tools.runtime.static_checker as sc
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    orig = sc.subprocess.run
+    sc.subprocess.run = fake_run
+    try:
+        assert StaticChecker()._run_cmake_only("/ws", "app", "native_sim") == {"passed": True, "log": ""}
+        assert StaticChecker()._cppcheck_findings("/ws", ["a.c"]) is None
+    finally:
+        sc.subprocess.run = orig
+    names = [c[4] for c in calls if c[:4] == ["docker", "run", "--rm", "--name"]]
+    assert len(names) == 2 and len(set(names)) == 2
+    assert [c for c in calls if c[:3] == ["docker", "rm", "-f"]] == [["docker", "rm", "-f", n] for n in names]
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):
