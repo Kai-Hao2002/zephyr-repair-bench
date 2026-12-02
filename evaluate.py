@@ -38,25 +38,31 @@ from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
 
-from core.log_config import configure_logging
-from core.state import create_initial_state, ZephyrAgentState
-from core.sandbox_image import DEFAULT_SANDBOX_IMAGE, sandbox_image
-from core.trajectory import clip_text
-from core.protected_files import register as register_protected_files, unregister as unregister_protected_files
-from core import llm_retry
-from core.llm_retry import LLMHangError, is_daily_quota, is_transient, pop_events, set_strict_fallbacks
-from core.workflow import build_zephyr_graph, build_devops_docker_cmd
-from core.baseline_pipelines import BASELINE_DEFINITION, run_b1, run_b2, run_b3
-from core.llm_provider import PATCH_LLM_TIMEOUT, set_provider, get_provider, set_single_model, is_single_model, get_model_name, get_api_key
-from rag.hybrid_retriever import EMBEDDING_MODEL
-from core.workspace import normalize_injections, prepare_broken_workspace
-from tools.runtime.qemu_oracle import QemuOracle
-from tools.runtime.log_filter import LogFilter
+# 必須在 import core/agents/rag/tools 之前：llm_provider、llm_retry、openhands_pipeline 等模組在 import 時
+# 就讀環境變數 (ZEPHYR_GEMINI_MODEL、FREE_TIER、ZEPHYR_OH_* …)，晚一步載入 .env 的話，寫在 .env 裡的設定不會生效。
+# Must run before importing core/agents/rag/tools: llm_provider, llm_retry, openhands_pipeline and others read
+# environment variables at import time (ZEPHYR_GEMINI_MODEL, FREE_TIER, ZEPHYR_OH_* ...), so settings in .env
+# would otherwise be ignored.
+load_dotenv()
+
+from core import agentless_pipeline, openhands_pipeline  # noqa: E402
+from core.log_config import configure_logging  # noqa: E402
+from core.state import create_initial_state, ZephyrAgentState  # noqa: E402
+from core.sandbox_image import DEFAULT_SANDBOX_IMAGE, sandbox_image  # noqa: E402
+from core.trajectory import clip_text  # noqa: E402
+from core.protected_files import register as register_protected_files, unregister as unregister_protected_files  # noqa: E402
+from core import llm_retry  # noqa: E402
+from core.llm_retry import LLMHangError, is_daily_quota, is_transient, pop_events, set_strict_fallbacks  # noqa: E402
+from core.workflow import build_zephyr_graph, build_devops_docker_cmd  # noqa: E402
+from core.baseline_pipelines import BASELINE_DEFINITION, run_b1, run_b2, run_b3  # noqa: E402
+from core.llm_provider import PATCH_LLM_TIMEOUT, set_provider, get_provider, set_single_model, is_single_model, get_model_name, get_api_key  # noqa: E402
+from rag.hybrid_retriever import EMBEDDING_MODEL  # noqa: E402
+from core.workspace import normalize_injections, prepare_broken_workspace  # noqa: E402
+from tools.runtime.qemu_oracle import QemuOracle  # noqa: E402
+from tools.runtime.log_filter import LogFilter  # noqa: E402
 
 PIPELINE_CHOICES = ("proposed", "b1", "b2", "b3", "openhands", "agentless")
 MODEL_PROVIDER_CHOICES = ("gemini", "qwen")
-
-load_dotenv()
 
 configure_logging()
 logger = logging.getLogger("evaluate")
@@ -197,12 +203,11 @@ def run_case(case: Dict[str, Any], runs_dir: str, max_iters: int, skip_repro_che
 
 def _run_linear_pipeline(pipeline: str, state: ZephyrAgentState, max_iters: int) -> Dict[str, Any]:
     """B1/B2/B3/Agentless/OpenHands：都是一個函式跑完整個修復，回傳含 final_status、iterations、iteration_log、
-    first_retrieval_files 的 dict (Agentless 與 OpenHands 的 first_retrieval_files 是 None)。
-    Agentless 與 OpenHands 用到時才 import (2026-10-18 加入；見 core/agentless_pipeline.py、core/openhands_pipeline.py)。
+    first_retrieval_files 的 dict (Agentless 與 OpenHands 的 first_retrieval_files 是 None；
+    見 core/agentless_pipeline.py、core/openhands_pipeline.py)。
 
     B1/B2/B3/Agentless/OpenHands each run the whole repair in one function and return a dict with final_status,
-    iterations, iteration_log and first_retrieval_files (None for Agentless and OpenHands). Agentless and OpenHands
-    are imported only when used."""
+    iterations, iteration_log and first_retrieval_files (None for Agentless and OpenHands)."""
     if pipeline == "b1":
         return run_b1(state)
     if pipeline == "b2":
@@ -210,11 +215,9 @@ def _run_linear_pipeline(pipeline: str, state: ZephyrAgentState, max_iters: int)
     if pipeline == "b3":
         return run_b3(state, max_iters)
     if pipeline == "agentless":
-        from core.agentless_pipeline import run_agentless
-        return run_agentless(state)
+        return agentless_pipeline.run_agentless(state)
     if pipeline == "openhands":
-        from core.openhands_pipeline import run_openhands
-        return run_openhands(state)
+        return openhands_pipeline.run_openhands(state)
     raise ValueError(f"unknown --pipeline '{pipeline}', expected one of {PIPELINE_CHOICES}")
 
 
@@ -334,9 +337,7 @@ def collect_run_meta() -> Dict[str, Any]:
     to confirm every record came from the same frozen version.
     """
     from importlib.metadata import PackageNotFoundError, version
-    # 在這裡才 import：openhands_pipeline 在 import 時讀環境變數，必須晚於模組開頭的 load_dotenv()。
-    # Imported here: openhands_pipeline reads environment variables at import time, so it must come after load_dotenv().
-    from core import openhands_pipeline as oh
+    oh = openhands_pipeline
 
     def _version(package: str) -> Optional[str]:
         try:
@@ -450,7 +451,7 @@ def check_case_environment(cases: List[Dict[str, Any]], pipeline: str) -> None:
     Each case must run on the sandbox image it records (field sandbox_image, default image when absent), and
     OpenHands must also match oh_fixed_mtime. Both come from environment variables, and a wrong setting would
     silently produce results in the wrong environment, so check before the run and stop the batch on a mismatch."""
-    from core.openhands_pipeline import DEFAULT_OH_FIXED_MTIME
+    DEFAULT_OH_FIXED_MTIME = openhands_pipeline.DEFAULT_OH_FIXED_MTIME
     current = _image_key(sandbox_image())
     mtime = int(os.environ.get("ZEPHYR_OH_FIXED_MTIME", str(DEFAULT_OH_FIXED_MTIME)))
     bad = []

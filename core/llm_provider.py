@@ -52,8 +52,9 @@ model across providers — only the generative LLM calls (classification/
 patching/compression) switch with the provider. That's what the cross-model comparison
 actually measures, not the retrieval layer itself.
 """
+import functools
 import os
-from typing import Any
+from typing import Any, Optional, Tuple
 
 _DEFAULT_PROVIDER = "gemini"
 
@@ -94,7 +95,20 @@ def qwen_base_url() -> str:
 QWEN_MAX_TOKENS = int(os.environ["ZEPHYR_QWEN_MAX_TOKENS"]) if os.environ.get("ZEPHYR_QWEN_MAX_TOKENS") else None
 
 
-def get_api_key(provider: str = None) -> str:
+_provider = os.environ.get("ZEPHYR_LLM_PROVIDER", _DEFAULT_PROVIDER)
+
+# 單模型模式：開啟後 "fast" 角色也改用該供應商的 "pro" 模型，整條 pipeline 只用一個
+# 模型。跨供應商比較時，「哪個模型算另一家的 fast 等價物」是主觀對應，會變成
+# 額外的混淆變因；單模型模式讓「換供應商」只改變一個東西。論文的實驗都開啟 (--single-model)。
+# Single-model mode: when on, the "fast" role also uses the provider's "pro" model, so
+# the whole pipeline runs on one model. In a cross-provider comparison, "which model
+# is the other provider's fast equivalent" is a subjective mapping and becomes an extra
+# confound; single-model mode makes "switching provider" change exactly one thing.
+# Every thesis run has it on (--single-model).
+_single_model = os.environ.get("ZEPHYR_SINGLE_MODEL", "").strip().lower() in ("1", "true", "yes")
+
+
+def get_api_key(provider: Optional[str] = None) -> str:
     """回傳目前 (或指定) 供應商的金鑰，找不到時回傳空字串。不印出金鑰。
     Returns the key for the current (or given) provider, or "" if none is set. Never printed."""
     for name in _API_KEY_ENVS.get(provider or _provider, ()):
@@ -103,20 +117,8 @@ def get_api_key(provider: str = None) -> str:
     return ""
 
 
-def api_key_env_names(provider: str = None) -> tuple:
+def api_key_env_names(provider: Optional[str] = None) -> Tuple[str, ...]:
     return _API_KEY_ENVS.get(provider or _provider, ())
-
-_provider = os.environ.get("ZEPHYR_LLM_PROVIDER", _DEFAULT_PROVIDER)
-
-# 單模型模式：開啟後 "fast" 角色也改用該供應商的 "pro" 模型，整條 pipeline 只用一個
-# 模型。跨供應商比較時，「哪個模型算另一家的 fast 等價物」是主觀對應，會變成
-# 額外的混淆變因；單模型模式讓「換供應商」只改變一個東西。預設關閉，既有行為不變。
-# Single-model mode: when on, the "fast" role also uses the provider's "pro" model, so
-# the whole pipeline runs on one model. In a cross-provider comparison, "which model
-# is the other provider's fast equivalent" is a subjective mapping and becomes an extra
-# confound; single-model mode makes "switching provider" change exactly one thing.
-# Off by default, so existing behavior is unchanged.
-_single_model = os.environ.get("ZEPHYR_SINGLE_MODEL", "").strip().lower() in ("1", "true", "yes")
 
 
 def set_provider(provider: str) -> None:
@@ -174,17 +176,33 @@ def get_model_name(role: str) -> str:
 PATCH_LLM_TIMEOUT = 900
 
 
+@functools.lru_cache(maxsize=None)
+def _qwen_chat_class() -> type:
+    """Qwen 用的 ChatOpenAI 子類別：OpenAI 相容端點，結構化輸出用 function calling。只在第一次用到時
+    import langchain_openai 並定義一次 (只用 Gemini 時不需要這個套件)。
+    ChatOpenAI subclass for Qwen: an OpenAI-compatible endpoint whose structured output uses function calling.
+    langchain_openai is imported and the class defined once, on first use (Gemini-only runs never need it)."""
+    from langchain_openai import ChatOpenAI
+
+    class _ChatQwen(ChatOpenAI):
+        def with_structured_output(self, schema, **kwargs):
+            kwargs.setdefault("method", "function_calling")
+            return super().with_structured_output(schema, **kwargs)
+
+    return _ChatQwen
+
+
 def get_chat_model(role: str, temperature: float = 0, timeout: int = 120) -> Any:
     """
     role 必須是 "fast" 或 "pro"。回傳的物件都是 LangChain 的
     BaseChatModel，介面 (invoke/with_structured_output(include_raw=True)/
-    回傳值的 usage_metadata) 在三個供應商之間一致，呼叫端 (agents/*.py) 不
+    回傳值的 usage_metadata) 在兩個供應商之間一致，呼叫端 (agents/*.py) 不
     需要因為換供應商而改寫呼叫方式。
 
     role must be "fast" or "pro". All returned objects are LangChain
     BaseChatModel instances — the interface (invoke/
     with_structured_output(include_raw=True)/the response's
-    usage_metadata) is consistent across all three providers, so callers
+    usage_metadata) is consistent across both providers, so callers
     (agents/*.py) never need to change how they call this just because the
     provider changed.
     """
@@ -201,16 +219,7 @@ def get_chat_model(role: str, temperature: float = 0, timeout: int = 120) -> Any
         from langchain_google_genai import ChatGoogleGenerativeAI
         return ChatGoogleGenerativeAI(model=model, temperature=temperature, timeout=timeout, max_retries=1)
     if _provider == "qwen":
-        # OpenAI 相容端點。結構化輸出用 function calling。
-        # OpenAI-compatible endpoint. Structured output uses function calling.
-        from langchain_openai import ChatOpenAI
-
-        class _ChatQwen(ChatOpenAI):
-            def with_structured_output(self, schema, **kwargs):
-                kwargs.setdefault("method", "function_calling")
-                return super().with_structured_output(schema, **kwargs)
-
         extra = {"max_tokens": QWEN_MAX_TOKENS} if QWEN_MAX_TOKENS else {}
-        return _ChatQwen(model=model, temperature=temperature, timeout=timeout, max_retries=0,
+        return _qwen_chat_class()(model=model, temperature=temperature, timeout=timeout, max_retries=0,
                          base_url=qwen_base_url(), api_key=get_api_key(), **extra)
     raise ValueError(f"unknown provider '{_provider}'")  # pragma: no cover - set_provider already validates
