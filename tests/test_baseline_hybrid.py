@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import agents.analyzer as analyzer
 import agents.supervisor as supervisor
+import agents.knowledge_expert as ke
 import core.baseline_pipelines as bp
 import core.llm_retry as llm_retry
 import core.workflow as wf
@@ -67,7 +68,7 @@ def _run_b3(ws, patches, retriever, logs, max_iters=5):
         contexts.append(list(retrieved))
         return ""
 
-    out = _patched([(bp, "get_hybrid_retriever", lambda ws_: retriever), (bp, "b3_generate_patch", fake_gen),
+    out = _patched([(ke, "get_hybrid_retriever", lambda ws_: retriever), (bp, "b3_generate_patch", fake_gen),
                     (bp, "evaluate_repair_attempt", _fake_eval(ws, logs)), (bp, "_read_context_files", fake_ctx)],
                    lambda: bp.run_b3({"workspace_path": ws, "target_app": ".", "board": "native_sim",
                                       "current_error_log": "log0"}, max_iters))
@@ -84,7 +85,7 @@ def test_b2_uses_hybrid_retrieval_top8():
         contexts.append(list(retrieved))
         return ""
 
-    out = _patched([(bp, "get_hybrid_retriever", lambda ws_: retriever),
+    out = _patched([(ke, "get_hybrid_retriever", lambda ws_: retriever),
                     (bp, "b2_generate_patch", lambda log, files: (_block("drivers/a.c", "int a;", "int fixed;"), {})),
                     (bp, "evaluate_repair_attempt", _fake_eval(ws, [])), (bp, "_read_context_files", fake_ctx)],
                    lambda: bp.run_b2({"workspace_path": ws, "target_app": ".", "board": "native_sim",
@@ -95,9 +96,8 @@ def test_b2_uses_hybrid_retrieval_top8():
     assert out["iteration_log"][0]["trajectory"]["retrieved_files"] == ["drivers/a.c", "drivers/b.c"]
 
 
-def test_b2_uses_the_knowledge_expert_retriever_factory():
-    import agents.knowledge_expert as ke
-    assert bp.get_hybrid_retriever is ke.get_hybrid_retriever
+def test_b2_uses_the_knowledge_expert_retrieval_call():
+    assert bp.hybrid_retrieve is ke.hybrid_retrieve
 
 
 def test_retrieval_failure_raises_in_strict_mode_and_is_skipped_otherwise():
@@ -112,12 +112,12 @@ def test_retrieval_failure_raises_in_strict_mode_and_is_skipped_otherwise():
     try:
         llm_retry.set_strict_fallbacks(True)
         try:
-            _patched([(bp, "get_hybrid_retriever", lambda ws_: Broken())], call)
+            _patched([(ke, "get_hybrid_retriever", lambda ws_: Broken())], call)
             raise AssertionError("expected RetrievalDegradedError")
         except llm_retry.RetrievalDegradedError:
             pass
         llm_retry.set_strict_fallbacks(False)
-        assert _patched([(bp, "get_hybrid_retriever", lambda ws_: Broken())], call) == []
+        assert _patched([(ke, "get_hybrid_retriever", lambda ws_: Broken())], call) == []
     finally:
         llm_retry.set_strict_fallbacks(orig)
         llm_retry.pop_events()

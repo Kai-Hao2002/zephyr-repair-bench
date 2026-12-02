@@ -44,6 +44,25 @@ def test_first_retrieval_not_overwritten():
     assert "first_retrieval_files" not in out
 
 
+def test_retriever_cache_keeps_only_the_latest_workspace():
+    built = []
+
+    class _Retriever:
+        def __init__(self, ws):
+            built.append(ws)
+
+    orig_cls, orig_cache = ke.HybridRetriever, ke._cached_retriever
+    ke.HybridRetriever, ke._cached_retriever = _Retriever, None
+    try:
+        a = ke.get_hybrid_retriever("/ws/a")
+        assert ke.get_hybrid_retriever("/ws/a") is a  # 同一個案例沿用索引 / reused within a case
+        b = ke.get_hybrid_retriever("/ws/b")
+        assert b is not a and ke._cached_retriever == ("/ws/b", b)  # 舊索引已釋放 / old index released
+        assert built == ["/ws/a", "/ws/b"]
+    finally:
+        ke.HybridRetriever, ke._cached_retriever = orig_cls, orig_cache
+
+
 def test_patch_prompt_has_no_graph_section():
     src = open(os.path.join(os.path.dirname(ke.__file__), "patch_expert.py")).read()
     assert "knowledge graph" not in src.lower() and "retrieved_context" not in src

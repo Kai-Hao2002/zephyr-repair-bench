@@ -35,50 +35,35 @@ result in one shot, rather than Proposed's two-stage devops_node/qa_node.
 Baseline 定義 (2026-11-05 起，"2026-11-hybrid")：B1 → B2 → B3 → Proposed 每一步只多一個變因。
 B2 = 單一 agent + Hybrid RAG (單發)；B3 = B2 + 閉環重試 (每輪都做同樣的 Hybrid 檢索)；Proposed 再加上
 多代理人分工。B2/B3 的檢索和 agents/knowledge_expert.py 沒有關鍵字時的路徑相同 (同一個
-get_hybrid_retriever、top_k=8、查詢用最近一次過濾後的 build/run log)。之前的定義 B2 是 BM25-only、
+hybrid_retrieve、top_k=8、查詢用最近一次過濾後的 build/run log)。之前的定義 B2 是 BM25-only、
 B3 沒有檢索，2.5 Flash 的 v3 結果用的是舊定義。
 Baseline definition (from 2026-11-05, "2026-11-hybrid"): each step B1 → B2 → B3 → Proposed adds one variable.
 B2 = single agent + Hybrid RAG (single shot); B3 = B2 + closed-loop retries (the same Hybrid retrieval every
 iteration); Proposed adds the multi-agent split. B2/B3 retrieve exactly like agents/knowledge_expert.py's
-no-keyword path (same get_hybrid_retriever, top_k=8, query = most recent filtered build/run log). Under the
+no-keyword path (same hybrid_retrieve, top_k=8, query = most recent filtered build/run log). Under the
 previous definition B2 was BM25-only and B3 had no retrieval; the 2.5 Flash v3 results use that definition.
 """
-import logging
 import os
 from typing import Any, Dict, List
 
 from core.state import ZephyrAgentState
 from core.workflow import _rollback_patch, evaluate_repair_attempt, with_last_build_log
 from core.proposed_opt import MAX_GATE_RETRIES_PER_ITERATION
-from core.trajectory import build_trajectory
+from core.trajectory import build_trajectory, iteration_log_entry
 from core.protected_files import is_protected, pop_restored, restore_reminder
-from core.llm_retry import RetrievalDegradedError, record_fallback, strict_fallbacks
 from tools.runtime.patch_applier import PatchApplier
 from agents.patch_expert import collect_relevant_context_paths, MAX_PATCH_CONTEXT_CHARS
 from agents.baselines import b1_generate_full_file_patch, b2_generate_patch, b3_generate_patch
-from agents.knowledge_expert import get_hybrid_retriever
-
-logger = logging.getLogger(__name__)
+from agents.knowledge_expert import hybrid_retrieve
 
 # 寫進 run_meta，區分新舊 baseline 定義。Recorded in run_meta to tell the baseline definitions apart.
 BASELINE_DEFINITION = "2026-11-hybrid"
 
 
 def _hybrid_retrieve(workspace_path: str, query: str) -> List[str]:
-    """和 agents/knowledge_expert.py 的 Hybrid RAG 呼叫與失敗處理相同：評測 (strict) 模式下失敗就
-    raise RetrievalDegradedError，不默默跳過。
-    Same Hybrid RAG call and failure handling as agents/knowledge_expert.py: in evaluation (strict)
-    mode a failure raises RetrievalDegradedError instead of being skipped."""
-    try:
-        retrieved_files = get_hybrid_retriever(workspace_path).retrieve(query, top_k=8)
-    except Exception as e:
-        if isinstance(e, RetrievalDegradedError):
-            raise
-        record_fallback("hybrid_retrieval", e)
-        if strict_fallbacks():
-            raise RetrievalDegradedError(f"Hybrid RAG retrieval failed and strict mode forbids skipping it: {e}") from e
-        logger.warning(f"Hybrid RAG retrieval failed, skipping: {e}")
-        return []
+    """Knowledge Expert 的同一個 Hybrid RAG 呼叫 (agents/knowledge_expert.hybrid_retrieve，含評測模式的失敗處理)。
+    The Knowledge Expert's Hybrid RAG call (agents/knowledge_expert.hybrid_retrieve, strict-mode handling included)."""
+    retrieved_files = hybrid_retrieve(workspace_path, query)
     if retrieved_files:
         print(f"   ↳ Hybrid RAG (BM25 + semantic) retrieved candidate files: {retrieved_files}")
     return retrieved_files
@@ -86,9 +71,15 @@ def _hybrid_retrieve(workspace_path: str, query: str) -> List[str]:
 
 def _read_context_files(workspace_path: str, target_app: str, error_log: str,
                          retrieved_files: list) -> str:
-    """跟 agents/patch_expert.py 的 patch_node 完全同一套組裝 project_files_content
-    的邏輯 (範圍限縮到 collect_relevant_context_paths 挑出的檔案、300k 字元上限)，
-    抽出來讓 B2/B3 重用，不必各自重寫一份容易漂移的複本。"""
+    """
+    B2/B3 的上下文：collect_relevant_context_paths 挑出的檔案依字母排序放入，到 MAX_PATCH_CONTEXT_CHARS (30 萬
+    字元) 上限就停止。和 Proposed 的 patch_node 刻意不同：Proposed 用 select_ordered_context 依重要性分層、
+    檢索結果另有配額，這屬於 Proposed 的架構 (見 core/proposed_opt.py)，baseline 沒有。兩者的檔案來源和總上限相同。
+    B2/B3's context: the files collect_relevant_context_paths picks, in alphabetical order, stopping at
+    MAX_PATCH_CONTEXT_CHARS (300k characters). Deliberately unlike Proposed's patch_node, which orders files by
+    importance in tiers with a separate quota for retrieved files (select_ordered_context); that ordering is part of
+    Proposed's architecture (see core/proposed_opt.py), not the baselines'. Sources and the overall cap are the same.
+    """
     content = ""
     total_chars = 0
     for rel_path in collect_relevant_context_paths(workspace_path, target_app, error_log, retrieved_files):
@@ -103,23 +94,6 @@ def _read_context_files(workspace_path: str, target_app: str, error_log: str,
         content += f"\n--- {rel_path} ---\n{file_content}\n"
         total_chars += len(file_content)
     return content
-
-
-def _iteration_log_entry(current_iter: int, compiled: bool, resolved: bool,
-                          tool_invocation_error: bool, usage_entries: list,
-                          trajectory: Dict[str, Any] = None) -> Dict[str, Any]:
-    """跟 agents/supervisor.py 的 _build_iteration_log_entry 完全同一個
-    shape——分析腳本 (tools/analysis/analyze_v3.py 等) 要能不分 pipeline
-    地讀同一種 iteration_log 結構，Proposed 跟 B1/B2/B3 的紀錄格式不能各自
-    長得不一樣。"""
-    return {
-        "iteration": current_iter,
-        "compiled": compiled,
-        "resolved": resolved,
-        "tool_invocation_error": tool_invocation_error,
-        "token_usage": usage_entries,
-        "trajectory": trajectory,
-    }
 
 
 def _trajectory(workspace_path: str, stage: str, status: str, **fields) -> Dict[str, Any]:
@@ -148,7 +122,7 @@ def run_b1(state: ZephyrAgentState) -> Dict[str, Any]:
         print(f"   ❌ Patch application failed: {apply_result['error']}")
         return {
             "final_status": "failed_max_retries", "iterations": 1, "error_type": "patch_format_error",
-            "iteration_log": [_iteration_log_entry(1, False, False, True, [usage_entry], _trajectory(workspace_path,
+            "iteration_log": [iteration_log_entry(1, False, False, True, [usage_entry], _trajectory(workspace_path,
                 "apply", "patch_format_error", patch=patch, applied_files=apply_result.get("applied_files", []), apply_error=apply_result["error"],
             ))],
         }
@@ -160,7 +134,7 @@ def run_b1(state: ZephyrAgentState) -> Dict[str, Any]:
     print(f"   {'🎉' if eval_result['resolved'] else '💥'} Build/run result: {eval_result['status']}")
     return {
         "final_status": final_status, "iterations": 1, "error_type": eval_result["status"],
-        "iteration_log": [_iteration_log_entry(
+        "iteration_log": [iteration_log_entry(
             1, eval_result["compiled"], eval_result["resolved"], False, [usage_entry],
             _trajectory(workspace_path, "run" if eval_result["compiled"] else "build", eval_result["status"], patch=patch,
                              applied_files=apply_result["applied_files"],
@@ -196,7 +170,7 @@ def run_b2(state: ZephyrAgentState) -> Dict[str, Any]:
         print(f"   ❌ Patch application failed: {apply_result['error']}")
         return {
             "final_status": "failed_max_retries", "iterations": 1, "error_type": "patch_format_error",
-            "iteration_log": [_iteration_log_entry(1, False, False, True, [usage_entry], _trajectory(workspace_path,
+            "iteration_log": [iteration_log_entry(1, False, False, True, [usage_entry], _trajectory(workspace_path,
                 "apply", "patch_format_error", patch=patch_text, applied_files=apply_result.get("applied_files", []),
                 apply_error=apply_result["error"], retrieved_files=retrieved_files,
             ))],
@@ -210,7 +184,7 @@ def run_b2(state: ZephyrAgentState) -> Dict[str, Any]:
     print(f"   {'🎉' if eval_result['resolved'] else '💥'} Build/run result: {eval_result['status']}")
     return {
         "final_status": final_status, "iterations": 1, "error_type": eval_result["status"],
-        "iteration_log": [_iteration_log_entry(
+        "iteration_log": [iteration_log_entry(
             1, eval_result["compiled"], eval_result["resolved"], False, [usage_entry],
             _trajectory(workspace_path, "run" if eval_result["compiled"] else "build", eval_result["status"], patch=patch_text,
                              applied_files=apply_result["applied_files"],
@@ -305,7 +279,7 @@ def run_b3(state: ZephyrAgentState, max_iters: int) -> Dict[str, Any]:
             history.append({"iteration": current_iter, "patch": patch_text,
                             "outcome": "patch application failed (nothing was built)", "log": failure})
             error_log = with_last_build_log(failure, last_build_log, "from before this patch; nothing was built after it")
-            iteration_log.append(_iteration_log_entry(current_iter, False, False, True, usages, _trajectory(workspace_path,
+            iteration_log.append(iteration_log_entry(current_iter, False, False, True, usages, _trajectory(workspace_path,
                 "apply", "patch_format_error", patch=patch_text, applied_files=apply_result.get("applied_files", []), apply_error=apply_result["error"],
                 retrieved_files=retrieved_files,
             )))
@@ -315,7 +289,7 @@ def run_b3(state: ZephyrAgentState, max_iters: int) -> Dict[str, Any]:
             continue
 
         eval_result = evaluate_repair_attempt(workspace_path, board, target_app, required_pass_test)
-        iteration_log.append(_iteration_log_entry(
+        iteration_log.append(iteration_log_entry(
             current_iter, eval_result["compiled"], eval_result["resolved"], False, usages,
             _trajectory(workspace_path, "run" if eval_result["compiled"] else "build", eval_result["status"], patch=patch_text,
                              applied_files=apply_result["applied_files"], filtered_log=eval_result["log"],
