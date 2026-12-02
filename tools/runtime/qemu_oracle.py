@@ -40,7 +40,6 @@ class QemuOracle:
         :param timeout: 啟動 QEMU 後等待輸出的最大秒數 (Maximum seconds to wait for output)
         """
         self.timeout = timeout
-        logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
         self.logger = logging.getLogger(__name__)
 
         # 定義預期的成功字串 (Zephyr 啟動特徵)

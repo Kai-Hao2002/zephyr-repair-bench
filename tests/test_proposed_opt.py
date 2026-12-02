@@ -30,7 +30,7 @@ def _workspace():
 
 
 def _state(ws, patch, **extra):
-    s = create_initial_state(ws, "error: original", target_app="tests/app")
+    s = create_initial_state(ws, "error: original", board="native_sim", target_app="tests/app")
     s.update(patch_content=patch, **extra)
     return s
 

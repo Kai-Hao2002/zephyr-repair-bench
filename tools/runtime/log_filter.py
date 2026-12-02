@@ -17,7 +17,6 @@ class LogFilter:
     retaining only Fatal Errors and context valuable for LLM debugging.
     """
     def __init__(self):
-        logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
         self.logger = logging.getLogger(__name__)
 
         # 定義核心錯誤特徵的正規表示式 (Regex patterns for core errors)

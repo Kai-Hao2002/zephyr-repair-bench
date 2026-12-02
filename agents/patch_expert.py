@@ -279,6 +279,5 @@ Please start generating the patch blocks:""")
     return {
         "patch_content": patch_text,
         "context_stats": context_stats,
-        "messages": ["Patch Expert generated a patch."],
         "pending_token_usage": append_usage(state.get("pending_token_usage", []), usage_entry),
     }
