@@ -27,7 +27,7 @@ from agents.agentless import generate_candidate, localize_directories, localize_
 from core.protected_files import pop_restored
 from core.trajectory import build_trajectory
 from core.workflow import evaluate_repair_attempt
-from tools.patch_applier import PatchApplier
+from tools.runtime.patch_applier import PatchApplier
 
 N_CANDIDATES = int(os.environ.get("ZEPHYR_AGENTLESS_N", "4"))
 _SKIP_DIRS = {".git", ".cache", "__pycache__", "build", "doc"}

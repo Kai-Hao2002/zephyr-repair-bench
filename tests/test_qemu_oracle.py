@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tools.qemu_oracle import QemuOracle
+from tools.runtime.qemu_oracle import QemuOracle
 
 HEAD = ("-- west build: generating a build system\n"
         "*** Booting Zephyr OS build v4.4.0-3085-gbcf31c20f01f ***\n"

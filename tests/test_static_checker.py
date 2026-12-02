@@ -1,4 +1,4 @@
-"""Tests for StaticCheck's cppcheck filtering (tools/static_checker.py): ignored parse-failure ids,
+"""Tests for StaticCheck's cppcheck filtering (tools/runtime/static_checker.py): ignored parse-failure ids,
 only findings new relative to the pre-patch file, and no baseline when the pre-patch file did not
 parse. cppcheck itself is mocked. Run: python tests/test_static_checker.py"""
 import os
@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tools.static_checker import StaticChecker
+from tools.runtime.static_checker import StaticChecker
 
 
 def F(file, fid, msg, line="1"):
