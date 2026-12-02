@@ -40,3 +40,8 @@ only the reruns are released.
 - `run_meta` still has the fields `proposed_opt`, `b3_gate`, `proposed_hybrid_rag` and `proposed_failed_unit_hint`,
   written with fixed values, so old and new results have the same format.
 - The Qwen endpoint comes only from `ZEPHYR_QWEN_BASE_URL` and the key only from `QWEN_API_KEY`.
+- StaticCheck fix (2026-11-30): when a Proposed patch had two or more blocks in the same `.c` file and cppcheck
+  reported anything on it, the file was left at its pre-patch content after StaticCheck, so that iteration's
+  build ran without the patch. In the thesis runs this happened in 10 iterations of three real-bug runs
+  (`cap_start_from_qos` with Gemini 4 and Gemini 2.5 Flash, `ptp_avoid_servo_reset_loops` with Qwen3), all
+  unresolved; these are the three predictions not exported. Results were not rerun.
