@@ -75,7 +75,9 @@ class StaticChecker:
         When pre_patch_contents is given, cppcheck only reports findings that appear after the patch
         (same file, id and message; line numbers ignored); pre-existing findings are not the patch's fault.
         """
-        c_files = [f for f in applied_files if f.endswith(".c")]
+        # applied_files 每個 SEARCH/REPLACE 區塊列一次，同一個檔案會重複；去掉重複 (見 _run_cppcheck)。
+        # applied_files lists a file once per SEARCH/REPLACE block; drop duplicates (see _run_cppcheck).
+        c_files = list(dict.fromkeys(f for f in applied_files if f.endswith(".c")))
         if c_files:
             cppcheck_result = self._run_cppcheck(workspace_path, c_files, pre_patch_contents or {})
             if not cppcheck_result["passed"]:
@@ -122,7 +124,13 @@ class StaticChecker:
             return {"passed": True, "log": ""}
 
         new = after
-        with_pre = [f for f in c_files if f in pre_patch_contents]
+        # 路徑必須不重複：同一個檔案第二次經過下面的迴圈時，會把已經寫回的 patch 前內容當成 patch 後的內容
+        # 存起來，finally 就會把檔案留在 patch 前的狀態 (2026-11-30 修正；fca63af7 起的 Proposed 執行中有 3 筆
+        # 受影響，見 docs/release/unexported_3_cause_2026-11-30.md)。
+        # Paths must be unique: a second pass over the same file would save the pre-patch content it had just
+        # written as the "patched" content, and the finally block would leave the file at its pre-patch state
+        # (fixed 2026-11-30; 3 Proposed runs since fca63af7 were affected).
+        with_pre = list(dict.fromkeys(f for f in c_files if f in pre_patch_contents))
         if with_pre:
             # 暫時把 patch 前的內容寫回原位 (同一目錄，相對 include 才會一樣)，跑完立刻換回 patch 後的內容。
             # Temporarily put the pre-patch content back in place (same directory, so relative includes
