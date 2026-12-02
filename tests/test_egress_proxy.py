@@ -1,11 +1,11 @@
-"""Tests for tools/egress_proxy.py: CONNECT to an allowlisted host:port is tunnelled, anything else gets 403.
+"""Tests for tools/openhands_agent/egress_proxy.py: CONNECT to an allowlisted host:port is tunnelled, anything else gets 403.
 Run: python tests/test_egress_proxy.py"""
 import os
 import socket
 import sys
 import threading
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "openhands_agent"))
 from egress_proxy import start_proxy
 
 

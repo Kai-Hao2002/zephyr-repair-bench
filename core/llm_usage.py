@@ -40,10 +40,12 @@ def extract_usage(ai_message: Any, node: str, model: str) -> Dict[str, Any]:
     }
 
 
-# 各供應商「輸出撞到單次上限」的結束原因 (2026-11-16 加，只記錄、不改行為)：OpenAI 相容 (Qwen 代理)
-# 是 finish_reason=length；Anthropic 是 stop_reason=max_tokens；Gemini 是 finish_reason=MAX_TOKENS。
+# 「輸出撞到單次上限」的結束原因 (2026-11-16 加，只記錄、不改行為)：OpenAI 相容端點 (Qwen 代理) 是
+# finish_reason=length；Gemini 是 finish_reason=MAX_TOKENS (比對時轉小寫)。max_tokens 也是 Anthropic 式代理
+# 回的 stop_reason，保留不影響判斷。
 # Stop reasons meaning "the output hit the per-call cap" (added 2026-11-16, recorded only, behaviour
-# unchanged): OpenAI-compatible (the Qwen proxy) length, Anthropic max_tokens, Gemini MAX_TOKENS.
+# unchanged): OpenAI-compatible endpoints (the Qwen proxy) report length, Gemini MAX_TOKENS (compared in
+# lower case). max_tokens is also the stop_reason of Anthropic-style proxies; keeping it changes nothing.
 _TRUNCATION_REASONS = {"length", "max_tokens"}
 
 
@@ -56,8 +58,35 @@ def is_truncated(ai_message: Any) -> bool:
     return str(reason).lower() in _TRUNCATION_REASONS if reason else False
 
 
+class StructuredOutputError(RuntimeError):
+    """模型的結構化輸出無法解析成指定的 schema。Raised when a structured output does not parse into its schema."""
+
+
+def parsed_output(raw_output: Dict[str, Any], what: str) -> Any:
+    """
+    取出 with_structured_output(..., include_raw=True) 解析好的結果。格式不符時 LangChain 不會拋出例外，
+    而是回傳 parsed=None 並把錯誤放在 parsing_error；這裡改成拋出說明清楚的 StructuredOutputError，取代
+    之後 None.欄位 造成的 AttributeError。案例的結果不變 (兩者都讓案例記成 error，error_kind="other")；
+    訊息只寫錯誤類型，不附上模型輸出，以免內容被誤判成暫時性或額度錯誤。
+
+    Returns the parsed result of with_structured_output(..., include_raw=True). On a schema mismatch LangChain
+    does not raise; it returns parsed=None with the error in parsing_error. This raises a clear
+    StructuredOutputError instead of the AttributeError that None.<field> would cause later. The case outcome is
+    unchanged (either way the case is recorded as an error with error_kind="other"); the message names only the
+    error type, never the model output, so its content cannot be mistaken for a transient or quota error.
+    """
+    parsed = raw_output.get("parsed")
+    if parsed is None:
+        err = raw_output.get("parsing_error")
+        raise StructuredOutputError(f"[{what}] the model's structured output could not be parsed "
+                                    f"({type(err).__name__ if err is not None else 'no output'})")
+    return parsed
+
+
 def append_usage(pending_token_usage: List[Dict[str, Any]], entry: Dict[str, Any]) -> List[Dict[str, Any]]:
     """回傳一份新的 list (舊的 + 這次呼叫)，不就地修改傳入的 list——LangGraph
     節點的回傳值應該是新的狀態片段，不該有 side effect 改到呼叫端還握著的
-    物件。"""
+    物件。
+    Returns a new list (old entries + this call) instead of mutating the one passed in: a LangGraph node
+    returns a fresh state fragment and must not change objects the caller still holds."""
     return pending_token_usage + [entry]

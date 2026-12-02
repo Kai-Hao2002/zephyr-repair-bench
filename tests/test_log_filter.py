@@ -1,4 +1,4 @@
-"""Regression tests for tools/log_filter.py, using trimmed real Zephyr build output.
+"""Regression tests for tools/runtime/log_filter.py, using trimmed real Zephyr build output.
 
 Before the fix, all three samples below were compressed to just the trailing
 "ninja: build stopped" line, hiding the real error from the agents.
@@ -8,7 +8,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tools.log_filter import LogFilter
+from tools.runtime.log_filter import LogFilter
 
 NINJA = "ninja: build stopped: subcommand failed.\n"
 

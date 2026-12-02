@@ -27,13 +27,6 @@ from core.llm_retry import RetrievalDegradedError, call_with_retry, record_fallb
 _TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _INDEXABLE_EXTENSIONS = (".c", ".h", ".conf", ".dts", ".dtsi", ".overlay")
 
-# text-embedding-004 回傳 404 (2026-08-31 實測，這個 API 版本已經不支援)，
-# gemini-embedding-001 才是目前真的能用的 embedding 模型——先用
-# embed_query() 實際呼叫一次確認過，不是憑文件猜的。
-# text-embedding-004 returns a 404 (confirmed empirically 2026-08-31, not
-# supported by this API version); gemini-embedding-001 is the embedding
-# model that actually works — verified with a real embed_query() call
-# first, not guessed from docs.
 # v3 (2026-10-03 起) 改用 gemini-embedding-2；v2 用的是 gemini-embedding-001。
 # 送進 embedding 的內容長度 (_EMBED_CONTENT_CHARS) 刻意不變，只換模型。
 # v3 (from 2026-10-03) uses gemini-embedding-2; v2 used gemini-embedding-001. The
@@ -71,10 +64,8 @@ class HybridRetriever:
     每個檔案都 embedding——對 3.7 萬個檔案逐一呼叫 embedding API 在時間
     與成本上都不可行，也沒有必要：BM25 已經先把明顯不相關的檔案濾掉，
     語意層只需要在「已經是關鍵字相關」的候選裡挑出語意上最貼切的少數幾個
-    ——這也是為什麼這裡刻意不用 faiss (雖然 requirements.txt 有裝)：
-    faiss 是為了大規模向量集合的近似搜尋而存在，對只有 30 個候選向量的
-    重排步驟來說，直接算 cosine similarity 更簡單、結果完全一樣精確，
-    上 faiss 反而是不必要的複雜度。
+    ——所以不需要向量索引 (例如 faiss)：對只有 30 個候選向量的重排，直接算
+    cosine similarity 更簡單，結果也完全一樣精確。
 
     Builds a BM25 index over a single workspace's source tree once (lazy;
     reused on subsequent calls on the same HybridRetriever instance,
@@ -88,11 +79,9 @@ class HybridRetriever:
     neither time- nor cost-feasible, and isn't necessary: BM25 already
     filters out the obviously irrelevant files, so the semantic layer only
     needs to pick the most fitting few out of an already keyword-relevant
-    shortlist. This is also why faiss is deliberately not used here
-    (despite being in requirements.txt): faiss exists for approximate
-    search over large vector collections — for re-ranking just 30
-    candidate vectors, plain cosine similarity is simpler, exactly as
-    accurate, and pulling in faiss would be unnecessary complexity.
+    shortlist. Hence no vector index (such as faiss): for re-ranking just
+    30 candidate vectors, plain cosine similarity is simpler and exactly as
+    accurate.
     """
 
     _BM25_CANDIDATES = 30
