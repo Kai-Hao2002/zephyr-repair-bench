@@ -53,7 +53,7 @@ from core.proposed_opt import MAX_GATE_RETRIES_PER_ITERATION
 from core.trajectory import build_trajectory
 from core.protected_files import is_protected, pop_restored, restore_reminder
 from core.llm_retry import RetrievalDegradedError, record_fallback, strict_fallbacks
-from tools.patch_applier import PatchApplier
+from tools.runtime.patch_applier import PatchApplier
 from agents.patch_expert import collect_relevant_context_paths, MAX_PATCH_CONTEXT_CHARS
 from agents.baselines import b1_generate_full_file_patch, b2_generate_patch, b3_generate_patch
 from agents.knowledge_expert import get_hybrid_retriever
@@ -109,7 +109,7 @@ def _iteration_log_entry(current_iter: int, compiled: bool, resolved: bool,
                           tool_invocation_error: bool, usage_entries: list,
                           trajectory: Dict[str, Any] = None) -> Dict[str, Any]:
     """跟 agents/supervisor.py 的 _build_iteration_log_entry 完全同一個
-    shape——分析腳本 (tools/analyze_v3.py 等) 要能不分 pipeline
+    shape——分析腳本 (tools/analysis/analyze_v3.py 等) 要能不分 pipeline
     地讀同一種 iteration_log 結構，Proposed 跟 B1/B2/B3 的紀錄格式不能各自
     長得不一樣。"""
     return {

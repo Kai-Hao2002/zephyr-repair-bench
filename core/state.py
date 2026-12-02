@@ -87,7 +87,7 @@ class ZephyrAgentState(TypedDict):
     # StaticCheck uses it to report only cppcheck findings the patch introduced (2026-10-13).
     pre_patch_contents: Dict[str, str]
 
-    # === 3. 評分指標蒐集 (Metrics Collection，見 evaluate.py 與 tools/analyze_v3.py) ===
+    # === 3. 評分指標蒐集 (Metrics Collection，見 evaluate.py 與 tools/analysis/analyze_v3.py) ===
 
     # 每次迭代結束時 (跟 attempt_history 完全同一組寫入點，見
     # agents/supervisor.py 的 record_attempt_outcome/record_iteration_success)

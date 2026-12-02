@@ -13,7 +13,7 @@ import agents.supervisor as supervisor
 import core.baseline_pipelines as bp
 import core.llm_retry as llm_retry
 import core.workflow as wf
-import tools.static_checker as static_checker
+import tools.runtime.static_checker as static_checker
 
 
 def _block(path, old, new):
