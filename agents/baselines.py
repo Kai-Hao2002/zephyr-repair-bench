@@ -28,7 +28,7 @@ from typing import Any, Dict, Tuple
 from pydantic import BaseModel, Field
 from langchain_core.prompts import ChatPromptTemplate
 
-from core.llm_usage import extract_usage
+from core.llm_usage import extract_usage, parsed_output
 from core.llm_provider import PATCH_LLM_TIMEOUT, get_chat_model, get_model_name
 from core.llm_retry import call_with_retry
 from agents.spec_rule import SPEC_RULE
@@ -106,7 +106,7 @@ def b1_generate_full_file_patch(error_log: str) -> Tuple[Dict[str, str], Dict[st
     ])
     chain = prompt | structured_llm
     raw_output = call_with_retry(lambda: chain.invoke({"error_log": error_log}), what="b1_zero_shot")
-    result: B1FullFilePatch = raw_output["parsed"]
+    result: B1FullFilePatch = parsed_output(raw_output, what="b1_zero_shot")
     usage_entry = extract_usage(raw_output["raw"], node="b1_zero_shot", model=get_model_name(_PATCH_ROLE))
     return {"filepath": result.filepath.strip(), "content": result.content}, usage_entry
 

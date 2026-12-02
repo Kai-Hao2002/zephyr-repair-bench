@@ -58,6 +58,31 @@ def is_truncated(ai_message: Any) -> bool:
     return str(reason).lower() in _TRUNCATION_REASONS if reason else False
 
 
+class StructuredOutputError(RuntimeError):
+    """模型的結構化輸出無法解析成指定的 schema。Raised when a structured output does not parse into its schema."""
+
+
+def parsed_output(raw_output: Dict[str, Any], what: str) -> Any:
+    """
+    取出 with_structured_output(..., include_raw=True) 解析好的結果。格式不符時 LangChain 不會拋出例外，
+    而是回傳 parsed=None 並把錯誤放在 parsing_error；這裡改成拋出說明清楚的 StructuredOutputError，取代
+    之後 None.欄位 造成的 AttributeError。案例的結果不變 (兩者都讓案例記成 error，error_kind="other")；
+    訊息只寫錯誤類型，不附上模型輸出，以免內容被誤判成暫時性或額度錯誤。
+
+    Returns the parsed result of with_structured_output(..., include_raw=True). On a schema mismatch LangChain
+    does not raise; it returns parsed=None with the error in parsing_error. This raises a clear
+    StructuredOutputError instead of the AttributeError that None.<field> would cause later. The case outcome is
+    unchanged (either way the case is recorded as an error with error_kind="other"); the message names only the
+    error type, never the model output, so its content cannot be mistaken for a transient or quota error.
+    """
+    parsed = raw_output.get("parsed")
+    if parsed is None:
+        err = raw_output.get("parsing_error")
+        raise StructuredOutputError(f"[{what}] the model's structured output could not be parsed "
+                                    f"({type(err).__name__ if err is not None else 'no output'})")
+    return parsed
+
+
 def append_usage(pending_token_usage: List[Dict[str, Any]], entry: Dict[str, Any]) -> List[Dict[str, Any]]:
     """回傳一份新的 list (舊的 + 這次呼叫)，不就地修改傳入的 list——LangGraph
     節點的回傳值應該是新的狀態片段，不該有 side effect 改到呼叫端還握著的

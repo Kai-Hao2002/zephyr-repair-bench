@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from langchain_core.prompts import ChatPromptTemplate
 
 from core.state import ZephyrAgentState
-from core.llm_usage import extract_usage, append_usage
+from core.llm_usage import append_usage, extract_usage, parsed_output
 from core.llm_provider import get_chat_model, get_model_name
 from core.llm_retry import call_with_retry
 
@@ -50,15 +50,14 @@ def analyzer_node(state: ZephyrAgentState) -> Dict[str, Any]:
     # return shape to {"raw", "parsed", "parsing_error"}.
     structured_llm = llm.with_structured_output(AnalyzerOutput, include_raw=True)
 
-    # 決策規則恢復成 2026-08-31 (d06d00f) 原始設計的兩條 (2026-10-18 使用者決定)：2026-09-03 (c789076/e9ac863)
-    # 依 v2 試跑案例加入的規則「undeclared/undefined reference 通常是 CONFIG 被關掉或 DTS 節點被移除」(附 fcb 範例)
-    # 和「或明顯的拼字錯誤」已拿掉。前者列舉的正是資料集的注入方式，範例也來自資料集案例，不符合「不根據資料集
-    # 案例調整 Proposed」的原則。
-    # Decision rules restored to the two of the original design of 2026-08-31 (d06d00f) (user decision 2026-10-18):
-    # the rule added on 2026-09-03 (c789076/e9ac863) from v2 pilot cases ("undeclared/undefined reference usually
-    # means a CONFIG was turned off or a DTS node removed", with an fcb example) and "or an obvious misspelling" were
-    # removed. The former enumerated the dataset's injection families and its example came from a dataset case,
-    # against the principle of not tuning Proposed on dataset cases.
+    # 決策規則只有原始設計 (2026-08-31) 的兩條。2026-09-03 曾依 v2 試跑案例加入「undeclared/undefined reference
+    # 通常是 CONFIG 被關掉或 DTS 節點被移除」(附一個資料集案例當範例) 和「或明顯的拼字錯誤」，2026-10-18 拿掉：
+    # 前者列舉的正是資料集的注入方式，範例也來自資料集，違反「不根據資料集案例調整 Proposed」的原則。
+    # Only the two decision rules of the original design (2026-08-31). Rules added on 2026-09-03 from v2 pilot
+    # cases ("undeclared/undefined reference usually means a CONFIG was turned off or a DTS node removed", with a
+    # dataset case as the example, and "or an obvious misspelling") were removed on 2026-10-18: the former
+    # enumerated the dataset's injection families and its example came from the dataset, against the principle of
+    # not tuning Proposed on dataset cases.
     prompt = ChatPromptTemplate.from_messages([
         ("system", """You are a senior Zephyr RTOS debugging expert.
 Your task is to analyze a compressed build or runtime error log.
@@ -71,7 +70,7 @@ Decision rules:
 
     chain = prompt | structured_llm
     raw_output = call_with_retry(lambda: chain.invoke({"error_log": state.get("current_error_log", "")}), what="analyzer")
-    result: AnalyzerOutput = raw_output["parsed"]
+    result: AnalyzerOutput = parsed_output(raw_output, what="analyzer")
     usage_entry = extract_usage(raw_output["raw"], node="analyzer", model=get_model_name("fast"))
 
     print(f"   ↳ Reasoning: {result.reasoning}")
