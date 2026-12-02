@@ -20,7 +20,9 @@ import sys
 import uuid
 import os
 
-IMAGE = os.environ.get("ZEPHYR_SANDBOX_IMAGE") or "zephyr-sandbox"
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from core.sandbox_image import sandbox_image  # noqa: E402
+from core.workspace import MUTATE_SCRIPT_HOST_PATH  # noqa: E402
 
 IDENT = r"[A-Za-z_]\w*(?:(?:->|\.)[A-Za-z_]\w*|\[[^\]\n]{1,20}\])*"
 OPERAND = rf"(?:{IDENT}|\d+[uUlL]*)(?:\s*[-+]\s*(?:{IDENT}|\d+))?"
@@ -30,7 +32,7 @@ FLIP = {"<": "<=", "<=": "<", ">": ">=", ">=": ">"}
 
 
 def source_at(commit, path):
-    return subprocess.run(["docker", "run", "--rm", IMAGE, "bash", "-c",
+    return subprocess.run(["docker", "run", "--rm", sandbox_image(), "bash", "-c",
                            f"cd /zephyrproject/zephyr && git show {commit}:{path}"],
                           capture_output=True, text=True, check=True).stdout
 
@@ -104,8 +106,8 @@ def main():
                    f"python3 /mutate.py /zephyrproject/zephyr/{a.src} {esc(m['operator'])} --revert > /dev/null"]
     name = f"probe_{uuid.uuid4().hex[:8]}"
     r = subprocess.run(["docker", "run", "--rm", "--name", name, "--cpus=2", "--memory=2400m",
-                        "-v", f"{sys.path[0]}/mutate_inject.py:/mutate.py:ro",
-                        IMAGE, "bash", "-c", " ; ".join(script)],
+                        "-v", f"{MUTATE_SCRIPT_HOST_PATH}:/mutate.py:ro",
+                        sandbox_image(), "bash", "-c", " ; ".join(script)],
                        capture_output=True, text=True, timeout=7200)
     blocks = r.stdout.split("@@@ ")
     base = next((b for b in blocks if b.startswith("BASELINE")), "")
@@ -130,7 +132,8 @@ def main():
         m["assertion"] = bool(re.search(r"Assertion failed", b))
         m["passed_all"] = "PROJECT EXECUTION SUCCESSFUL" in b
         results["mutants"].append(m)
-    json.dump(results, open(a.out, "w"), indent=1)
+    with open(a.out, "w") as f:
+        json.dump(results, f, indent=1)
     good = [m for m in results["mutants"] if m["applied"] and m["built"] and not m["passed_all"]
             and (1 <= len(m["failed_tests"]) <= 3 or (m["crashed"] and m["crash_in"]))]
     print(f"baseline_ok={results['baseline_ok']} pass={len(base_pass)} usable={len(good)}")
