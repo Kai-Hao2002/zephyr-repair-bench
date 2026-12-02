@@ -1,8 +1,14 @@
 # tools/runtime/patch_applier.py
+"""
+把 LLM 輸出的 SEARCH/REPLACE 區塊 (或 B1 的整檔內容) 寫進工作區的檔案。Proposed、B2/B3、Agentless、
+離線重建 (replay_patches) 和 export_predictions 共用。
+Writes the LLM's SEARCH/REPLACE blocks (or B1's whole-file content) into workspace files. Shared by Proposed,
+B2/B3, Agentless, the offline replay (replay_patches) and export_predictions.
+"""
 import os
 import re
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 _NOT_A_PATH_PREFIXES = (">>>>", "<<<<", "====", "---", "+++", "@@", "diff ")
 # 區塊標記接受 7 或 8 個字元 (2026-11-21)：Qwen3 常照 git/aider 慣例寫 7 個 (例如 "=======" 和
@@ -25,17 +31,10 @@ class PatchApplier:
         """
         self.workspace_path = os.path.abspath(workspace_path)
         self.logger = logging.getLogger(__name__)
+        self._real_workspace = os.path.realpath(self.workspace_path)
 
-        # 定義 Aider 風格的區塊正則表達式
-        # 匹配格式 (Matching format):
-        # <filepath>
-        # <<<<<<<< SEARCH
-        # <original code>
-        # ========
-        # <new code>
-        # >>>>>>>> REPLACE
-        # 三個標記都接受 7 或 8 個字元，見檔案開頭的說明 (2026-11-21)。
-        # All three markers accept 7 or 8 characters; see the note at the top of the file (2026-11-21).
+        # Aider 風格的區塊：路徑行、SEARCH、=====、REPLACE (標記 7 或 8 個字元，見檔案開頭)。
+        # Aider-style blocks: path line, SEARCH, =====, REPLACE (7 or 8 marker characters; see the top of the file).
         self.block_pattern = re.compile(
             r"([^\r\n]+)\r?\n"                     # Capture Filepath
             r"<{7,8}\s*SEARCH\r?\n"                # SEARCH header
@@ -46,6 +45,26 @@ class PatchApplier:
             re.DOTALL | re.MULTILINE
         )
 
+    def _resolve(self, filepath: str) -> Optional[str]:
+        """
+        工作區內的絕對路徑；路徑落在工作區之外 (絕對路徑、"../"、指向外面的 symlink) 時回傳 None。這段程式在主機上
+        執行，不在容器裡，所以不能讓模型寫的路徑碰到工作區以外的檔案。
+        The absolute path inside the workspace, or None when the path leaves it (an absolute path, "../", a symlink
+        pointing outside). This runs on the host, not in a container, so a model-written path must never reach a
+        file outside the workspace.
+        """
+        full_path = os.path.join(self.workspace_path, filepath)
+        real = os.path.realpath(full_path)
+        if real != self._real_workspace and not real.startswith(self._real_workspace + os.sep):
+            return None
+        return full_path
+
+    def _outside_workspace_error(self, filepath: str) -> str:
+        err_msg = (f"TargetFileNotFound: Target file '{filepath}' is outside the workspace. "
+                   f"Use a path relative to the Zephyr root.")
+        self.logger.error(err_msg)
+        return err_msg
+
     def apply_patches(self, llm_output: str) -> Dict[str, Any]:
         """
         從 LLM 的輸出中提取所有修改區塊並應用到實體檔案。
@@ -53,7 +72,7 @@ class PatchApplier:
         """
         # 尋找所有符合的區塊 (Find all matching blocks)
         matches = self.block_pattern.findall(llm_output)
-        
+
         if not matches:
             self.logger.warning("No valid SEARCH/REPLACE blocks found in LLM output.")
             return {
@@ -70,7 +89,7 @@ class PatchApplier:
 
         for match in matches:
             filepath_raw, search_block, replace_block = match
-            
+
             # 清理檔案路徑 (通常 LLM 可能會在路徑前後加上空格或 Markdown 的 backticks)
             # Clean filepath (LLMs might add spaces or backticks around the path)
             filepath = filepath_raw.strip().strip("`").strip()
@@ -82,9 +101,12 @@ class PatchApplier:
             # one pair of brackets wrapping the whole path (2026-10-13). Block markers like "<<<<" are untouched.
             if filepath.startswith("<") and filepath.endswith(">") and not filepath.startswith("<<"):
                 filepath = filepath[1:-1].strip()
-            
-            # 組合絕對路徑 (Assemble absolute path)
-            full_path = os.path.join(self.workspace_path, filepath)
+
+            # 組合絕對路徑；工作區以外的路徑一律拒絕。Assemble the absolute path; anything outside the workspace is refused.
+            full_path = self._resolve(filepath)
+            if full_path is None:
+                errors.append(self._outside_workspace_error(filepath))
+                continue
 
             # 驗證檔案是否存在 (Verify file exists)
             if not os.path.exists(full_path):
@@ -121,9 +143,9 @@ class PatchApplier:
                     self.logger.error(err_msg)
                     errors.append(err_msg)
                     continue
-                
-                # 執行替換 (Execute replacement)
-                # 限制只替換第一次出現的位置，避免誤傷重複的程式碼片段
+
+                # 只替換第一次出現的位置，避免誤傷重複的程式碼片段。
+                # Replace only the first occurrence, so repeated identical snippets elsewhere stay untouched.
                 new_content = normalized_content.replace(normalized_search, normalized_replace, 1)
                 original_contents.setdefault(filepath, file_content)
 
@@ -159,7 +181,7 @@ class PatchApplier:
                 "original_contents": original_contents,
                 "error": "\n".join(errors)
             }
-        
+
         return {
             "success": True,
             "applied_files": applied_files,
@@ -192,7 +214,9 @@ class PatchApplier:
         model write junk files at made-up locations.
         """
         filepath = filepath.strip().strip("`").strip()
-        full_path = os.path.join(self.workspace_path, filepath)
+        full_path = self._resolve(filepath)
+        if full_path is None:
+            return {"success": False, "applied_files": [], "error": self._outside_workspace_error(filepath)}
 
         if not os.path.exists(full_path):
             err_msg = f"TargetFileNotFound: Target file '{filepath}' not found."

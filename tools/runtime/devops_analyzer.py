@@ -9,8 +9,7 @@ dependency or Kconfig conflicts"。
 純文字規則比對，不呼叫 LLM：分類結果只是附加在 current_error_log 後面的
 一行標註，讓下一次 Analyzer 診斷時多一個現成的線索，不是拿來決定路由
 (core/workflow.py 的 devops_node 失敗時一律照現有行為退回 Analyzer 重新
-診斷，不因為分類結果而跳過——這是跟使用者確認過的決定，見對應的 commit
-說明)。分類抓不準或抓不到 (classify_build_failure 回傳 None) 完全不影響
+診斷，不因為分類結果而跳過；見 agents/supervisor.route_after_devops)。分類抓不準或抓不到 (classify_build_failure 回傳 None) 完全不影響
 現有行為，純粹是加分項。
 
 DevOps Expert-specific: when a west build genuinely fails (only caught by
@@ -24,8 +23,7 @@ Plain text-pattern matching, no LLM call: the classification is just one
 annotation line appended to current_error_log, giving the next Analyzer
 diagnosis an extra ready-made clue — it does NOT decide routing
 (core/workflow.py's devops_node still always bounces back to Analyzer on
-failure, unchanged from before — a decision confirmed with the user, see
-the corresponding commit message). A missed or wrong classification
+failure, unchanged from before; see agents/supervisor.route_after_devops). A missed or wrong classification
 (classify_build_failure returning None) doesn't change existing behavior
 at all — this is a pure value-add, not load-bearing logic.
 """
@@ -49,7 +47,8 @@ _BUILD_FAILURE_PATTERNS = [
 
 
 def classify_build_failure(log: str) -> Optional[str]:
-    """回傳偵測到的失敗類別標籤，或完全沒認出任何已知樣式時回傳 None。"""
+    """回傳偵測到的失敗類別標籤，或完全沒認出任何已知樣式時回傳 None。
+    The detected failure category tag, or None when no known pattern matches."""
     for pattern, tag in _BUILD_FAILURE_PATTERNS:
         if pattern.search(log):
             return tag
@@ -58,7 +57,9 @@ def classify_build_failure(log: str) -> Optional[str]:
 
 def annotate_log_with_classification(log: str) -> str:
     """把分類結果 (有的話) 附加在原始日誌後面，供下一次 Analyzer 診斷參考；
-    沒認出任何樣式時原封不動回傳原始日誌。"""
+    沒認出任何樣式時原封不動回傳原始日誌。
+    Appends the classification (if any) to the log for the next Analyzer diagnosis; returns the log unchanged
+    when no pattern matches."""
     tag = classify_build_failure(log)
     if tag is None:
         return log

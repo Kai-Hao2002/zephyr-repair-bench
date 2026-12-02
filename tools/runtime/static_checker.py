@@ -13,26 +13,20 @@ for whether Kconfig/DTS can still get through the configure stage (no
 actual compile/link, far cheaper than a full build). Either failing means
 we don't have to wait out a full build to learn the patch is broken.
 """
+import logging
 import os
-import re
+import shlex
 import subprocess
+import uuid
 from collections import Counter
 from typing import Any, Dict, List, Optional
 
 from core.sandbox_image import sandbox_image
 
-_ESCAPE_RE = re.compile(r"([^A-Za-z0-9_./:-])")
-
-
-def _escape_shell_arg(value: str) -> str:
-    return _ESCAPE_RE.sub(r"\\\1", value)
+logger = logging.getLogger(__name__)
 
 
 class StaticChecker:
-    def __init__(self, cppcheck_timeout: int = 60, cmake_timeout: int = 180):
-        self.cppcheck_timeout = cppcheck_timeout
-        self.cmake_timeout = cmake_timeout
-
     # cppcheck 解析不了 Zephyr 的巨集與板子相關的條件編譯時會報這些 (2026-10-13 起忽略)：真正的語法錯誤
     # 完整建置時編譯器一樣會抓到。v3 2.5-flash 那一輪，Proposed 有 14 筆失敗卡在這類誤報上。
     # Reported when cppcheck cannot parse Zephyr macros or board-dependent conditionals (ignored from
@@ -40,6 +34,35 @@ class StaticChecker:
     # 2.5-flash run, 14 failed Proposed cases were stuck on these false positives.
     IGNORED_IDS = frozenset({"syntaxError", "unknownMacro", "preprocessorErrorDirective", "internalAstError",
                              "missingInclude", "missingIncludeSystem", "checkersReport"})
+
+    # 這些代表 cppcheck 沒能完整分析該檔案 (分析在語法錯誤處停下)。These mean the file was not fully analysed.
+    PARSE_FAILURE_IDS = frozenset({"syntaxError", "internalAstError", "preprocessorErrorDirective"})
+
+    def __init__(self, cppcheck_timeout: int = 60, cmake_timeout: int = 180):
+        self.cppcheck_timeout = cppcheck_timeout
+        self.cmake_timeout = cmake_timeout
+
+    @staticmethod
+    def _run_container(docker_args: List[str], timeout: int) -> Optional[subprocess.CompletedProcess]:
+        """
+        docker run --rm --name <唯一名稱> <docker_args>；逾時回傳 None。逾時時 subprocess 只會停掉本機的 docker CLI，
+        容器本身會繼續跑 (cmake-only 的掛載還是可寫的，可能和接下來的完整建置同時寫入工作區)，所以用名稱
+        docker rm -f 把它停掉，做法和 QemuOracle.evaluate 的保底清理相同。
+        Runs docker run --rm --name <unique name> <docker_args>; None on timeout. A timeout only stops the local
+        docker CLI while the container keeps running (cmake-only even mounts the workspace writable, so it could
+        write alongside the following full build), so it is removed by name with docker rm -f, as
+        QemuOracle.evaluate's safety net does.
+        """
+        name = f"staticcheck_{uuid.uuid4().hex[:12]}"
+        try:
+            return subprocess.run(["docker", "run", "--rm", "--name", name] + docker_args,
+                                  capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+            except Exception as e:
+                logger.warning(f"Could not remove timed-out container {name}: {e}")
+            return None
 
     def check(self, workspace_path: str, target_app: str, board: str, applied_files: List[str],
               pre_patch_contents: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
@@ -60,29 +83,21 @@ class StaticChecker:
 
         return self._run_cmake_only(workspace_path, target_app, board)
 
-    # 這些代表 cppcheck 沒能完整分析該檔案 (分析在語法錯誤處停下)。These mean the file was not fully analysed.
-    PARSE_FAILURE_IDS = frozenset({"syntaxError", "internalAstError", "preprocessorErrorDirective"})
-
     def _cppcheck_findings(self, workspace_path: str, c_files: List[str]) -> Optional[List[Dict[str, str]]]:
         """cppcheck 的發現；逾時回傳 None。IGNORED_IDS 的項目保留在結果裡 (id 不變)，由呼叫端過濾。
         Findings, or None on timeout. IGNORED_IDS entries are kept (callers filter them)."""
-        container_paths = " ".join(
-            _escape_shell_arg(f"/zephyrproject/zephyr/{f}") for f in c_files
-        )
+        container_paths = " ".join(shlex.quote(f"/zephyrproject/zephyr/{f}") for f in c_files)
         # --suppress=missingInclude 是因為這裡沒有餵給它 Zephyr 完整的 include path，缺標頭檔的假警告
         # 會蓋掉真正的問題。--template 讓輸出可以逐行解析。
         # --suppress=missingInclude because we're not feeding it Zephyr's full include path here, so
         # false "missing header" noise would bury genuine findings. --template makes output parseable.
         template = "{file}\\|{line}\\|{severity}\\|{id}\\|{message}"
-        docker_cmd = [
-            "docker", "run", "--rm",
+        result = self._run_container([
             "-v", f"{os.path.abspath(workspace_path)}:/zephyrproject/zephyr:ro",
             sandbox_image(), "bash", "-c",
             f"cppcheck --quiet --suppress=missingInclude --template={template} {container_paths}",
-        ]
-        try:
-            result = subprocess.run(docker_cmd, capture_output=True, text=True, timeout=self.cppcheck_timeout)
-        except subprocess.TimeoutExpired:
+        ], self.cppcheck_timeout)
+        if result is None:
             return None
         findings = []
         for line in (result.stdout + "\n" + result.stderr).splitlines():
@@ -166,16 +181,13 @@ class StaticChecker:
         # --cmake-only configure stage (not the ninja build stage), into
         # <zephyr>/.cache/ToolchainCapabilityDatabase/ — read-only fails
         # here too, and looks identical to a genuine Kconfig/DTS error.
-        docker_cmd = [
-            "docker", "run", "--rm",
+        result = self._run_container([
             "-v", f"{os.path.abspath(workspace_path)}:/zephyrproject/zephyr",
             "-w", f"/zephyrproject/zephyr/{target_app}",
             sandbox_image(), "bash", "-c",
             f"west build -b {board} -d /tmp/staticcheck_build -p always --cmake-only .",
-        ]
-        try:
-            result = subprocess.run(docker_cmd, capture_output=True, text=True, timeout=self.cmake_timeout)
-        except subprocess.TimeoutExpired:
+        ], self.cmake_timeout)
+        if result is None:  # 逾時放行，理由同 _run_cppcheck。Timeout passes, as in _run_cppcheck.
             return {"passed": True, "log": ""}
 
         if result.returncode == 0:

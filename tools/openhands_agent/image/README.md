@@ -54,6 +54,10 @@ all four for that set).
      `tools/openhands_agent/openhands_runner.py` adds `--cap-add NET_ADMIN` only when it starts the agent-server container.
    - Docker network settings were not used because on Docker Desktop for Mac a network with NAT disabled
      (`enable_ip_masquerade=false`) could still reach the internet in our tests.
+   - Only verified on Docker Desktop (macOS). The proxy listens on the host's `127.0.0.1` and the container
+     reaches it as `host.docker.internal`, which Docker Desktop forwards to the host's loopback. Docker Engine
+     on Linux does neither by default: it would need `--add-host=host.docker.internal:host-gateway` and the
+     proxy listening on the bridge address, so check the egress log before relying on the lock there.
    ```bash
    docker build --build-arg BASE_IMAGE=zephyr-oh-agent:1.55.1-z1 -t zephyr-oh-agent:1.55.1-z2 \
        -f tools/openhands_agent/image/Dockerfile.z2 tools/openhands_agent/image

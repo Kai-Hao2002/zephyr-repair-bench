@@ -27,3 +27,11 @@ def test_workspace_path_with_spaces_stays_one_argument():
     argv, _ = _argv("/Users/me/My Runs/ws")
     assert argv[argv.index("-v") + 1] == "/Users/me/My Runs/ws:/zephyrproject/zephyr"
     assert argv[-1] == "west build -b native_sim -d /tmp/build -p always -t run ."
+
+
+def test_oracle_spawn_failure_raises_the_real_error():
+    import pexpect
+    import pytest
+    from tools.runtime.qemu_oracle import QemuOracle
+    with pytest.raises(pexpect.ExceptionPexpect, match="not found"):
+        QemuOracle(timeout=2).evaluate("/nonexistent/binary-for-test")
