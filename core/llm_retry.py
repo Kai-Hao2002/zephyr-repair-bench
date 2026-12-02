@@ -101,10 +101,13 @@ _TRANSIENT_TYPES = _transient_exception_types()
 # EmbedContentRequestsPerDay...PerModel-FreeTier, observed 2026-09-26) is
 # also a 429 but only resets the next day; a 15-minute backoff is pointless,
 # so it counts as non-transient.
-# 2026-11-08：預付額度或預算用完 (Anthropic 回 400 "credit balance is too low"；LiteLLM 代理回
-# "Budget has been exceeded") 也同樣處理：停下整批、不算成結果。
-# 2026-11-08: an exhausted prepaid credit or budget (Anthropic's 400 "credit balance is too low", the LiteLLM
-# proxy's "Budget has been exceeded") is handled the same way: stop the batch, never count it as a result.
+# 2026-11-08：預付額度或預算用完也同樣處理：停下整批、不算成結果。"Budget has been exceeded" 與
+# "insufficient_quota" 來自 LiteLLM 代理與 OpenAI 相容端點 (Qwen)；"credit balance is too low" 是已移除的
+# Anthropic 供應商的訊息，保留是因為 LiteLLM 代理後面接的上游也可能回這個訊息。
+# 2026-11-08: an exhausted prepaid credit or budget is handled the same way: stop the batch, never count it as a
+# result. "Budget has been exceeded" and "insufficient_quota" come from the LiteLLM proxy and OpenAI-compatible
+# endpoints (Qwen); "credit balance is too low" is the removed Anthropic provider's message, kept because an
+# upstream behind a LiteLLM proxy may still return it.
 # 2026-11-16：Gemini 的月支出上限 (429 RESOURCE_EXHAUSTED "...exceeded its monthly spending cap") 也一樣；之前被當成
 # 暫時性錯誤，每個呼叫白白退避約 15 分鐘，整批也不會停。
 # 2026-11-16: Gemini's monthly spending cap (429 RESOURCE_EXHAUSTED "...exceeded its monthly spending cap") too; it was

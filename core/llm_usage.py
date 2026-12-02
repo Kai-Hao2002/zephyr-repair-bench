@@ -40,10 +40,12 @@ def extract_usage(ai_message: Any, node: str, model: str) -> Dict[str, Any]:
     }
 
 
-# 各供應商「輸出撞到單次上限」的結束原因 (2026-11-16 加，只記錄、不改行為)：OpenAI 相容 (Qwen 代理)
-# 是 finish_reason=length；Anthropic 是 stop_reason=max_tokens；Gemini 是 finish_reason=MAX_TOKENS。
+# 「輸出撞到單次上限」的結束原因 (2026-11-16 加，只記錄、不改行為)：OpenAI 相容端點 (Qwen 代理) 是
+# finish_reason=length；Gemini 是 finish_reason=MAX_TOKENS (比對時轉小寫)。max_tokens 也是 Anthropic 式代理
+# 回的 stop_reason，保留不影響判斷。
 # Stop reasons meaning "the output hit the per-call cap" (added 2026-11-16, recorded only, behaviour
-# unchanged): OpenAI-compatible (the Qwen proxy) length, Anthropic max_tokens, Gemini MAX_TOKENS.
+# unchanged): OpenAI-compatible endpoints (the Qwen proxy) report length, Gemini MAX_TOKENS (compared in
+# lower case). max_tokens is also the stop_reason of Anthropic-style proxies; keeping it changes nothing.
 _TRUNCATION_REASONS = {"length", "max_tokens"}
 
 
@@ -59,5 +61,7 @@ def is_truncated(ai_message: Any) -> bool:
 def append_usage(pending_token_usage: List[Dict[str, Any]], entry: Dict[str, Any]) -> List[Dict[str, Any]]:
     """回傳一份新的 list (舊的 + 這次呼叫)，不就地修改傳入的 list——LangGraph
     節點的回傳值應該是新的狀態片段，不該有 side effect 改到呼叫端還握著的
-    物件。"""
+    物件。
+    Returns a new list (old entries + this call) instead of mutating the one passed in: a LangGraph node
+    returns a fresh state fragment and must not change objects the caller still holds."""
     return pending_token_usage + [entry]
